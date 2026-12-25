@@ -9,8 +9,9 @@ import (
 )
 
 // logoAsset is the Koder logo, derived from frontend/public/logo.png: cropped
-// to the artwork's alpha bounds and downscaled to 2x the display size so it
-// stays crisp on retina screens (~10 KB).
+// to the artwork's alpha bounds (the badge plus the Christmas cap) and
+// downscaled to 4x the display size so it stays crisp on retina screens
+// (~26 KB).
 //
 //go:embed assets/logo.png
 var logoAsset []byte
@@ -23,9 +24,9 @@ const (
 	// LogoFilename is the name the inline attachment is delivered with.
 	LogoFilename = "koder-logo.png"
 	// LogoDisplayWidth/LogoDisplayHeight are the rendered dimensions in CSS
-	// pixels and preserve the artwork's 240x82 (~2.93:1) aspect ratio.
+	// pixels and preserve the artwork's 480x272 (~1.76:1) aspect ratio.
 	LogoDisplayWidth  = 120
-	LogoDisplayHeight = 41
+	LogoDisplayHeight = 68
 )
 
 // LogoPNG returns the embedded, email-optimized logo bytes. Callers (and
