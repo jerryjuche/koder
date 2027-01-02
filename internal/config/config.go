@@ -21,7 +21,7 @@ type Config struct {
 	AccessTokenMinutes int
 	RefreshTokenDays   int
 
-	// AI Provider (nvidia-compatible — DeepSeek V4 Flash via NVIDIA NIM by default;
+	// AI Provider (nvidia-compatible — z-ai/glm-5.3-flash via NVIDIA NIM by default;
 	// any OpenAI-compatible chat/completions endpoint works via AI_* aliases)
 	EnrichmentProvider string
 
@@ -29,7 +29,7 @@ type Config struct {
 	// vars remain as fallbacks. All of these can point at any OpenAI-compatible
 	// chat/completions endpoint.
 	NVIDIAAPIKey  string // source: AI_API_KEY or NVIDIA_API_KEY
-	NVIDIAModel   string // source: AI_MODEL or NVIDIA_MODEL (default: deepseek-ai/deepseek-v4-flash)
+	NVIDIAModel   string // source: AI_MODEL or NVIDIA_MODEL (default: z-ai/glm-5.3-flash)
 	NVIDIABaseURL string // source: AI_BASE_URL or NVIDIA_BASE_URL (default: https://integrate.api.nvidia.com/v1)
 
 	// AI provider knobs — tune per model without code changes.
@@ -226,7 +226,7 @@ func Load() (*Config, error) {
 	}
 	cfg.RefreshTokenDays = refreshTokenDays
 
-	// AI Provider Selection — DeepSeek V4 Flash via NVIDIA NIM (or any
+	// AI Provider Selection — NVIDIA NIM (or any
 	// OpenAI-compatible endpoint). Generic AI_* env vars take priority over the
 	// legacy NVIDIA_* names so you can plug in a different provider token
 	// without changing code.
@@ -245,7 +245,7 @@ func Load() (*Config, error) {
 
 	cfg.NVIDIAModel = firstEnv("AI_MODEL", "NVIDIA_MODEL")
 	if cfg.NVIDIAModel == "" {
-		cfg.NVIDIAModel = "deepseek-ai/deepseek-v4-flash"
+		cfg.NVIDIAModel = "z-ai/glm-5.3-flash"
 	}
 
 	cfg.NVIDIABaseURL = firstEnv("AI_BASE_URL", "NVIDIA_BASE_URL")

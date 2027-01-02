@@ -160,8 +160,8 @@ func TestLoadConfig_NvidiaDefaults(t *testing.T) {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
-	if cfg.NVIDIAModel != "deepseek-ai/deepseek-v4-flash" {
-		t.Errorf("expected default NVIDIAModel deepseek-ai/deepseek-v4-flash, got %s", cfg.NVIDIAModel)
+	if cfg.NVIDIAModel != "z-ai/glm-5.3-flash" {
+		t.Errorf("expected default NVIDIAModel z-ai/glm-5.3-flash, got %s", cfg.NVIDIAModel)
 	}
 	if cfg.NVIDIABaseURL != "https://integrate.api.nvidia.com/v1" {
 		t.Errorf("expected default NVIDIABaseURL https://integrate.api.nvidia.com/v1, got %s", cfg.NVIDIABaseURL)

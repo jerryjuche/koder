@@ -3575,3 +3575,17 @@ Two Python modules (`python-practice`, `python-practicals`) didn't show in the a
 ### Verification
 
 - `go vet ./internal/... ./cmd/...` clean, `go test ./internal/... -count=1` 9/9 suites green, `go build ./cmd/server` OK, `tsc --noEmit` 0 errors, ESLint 0 errors.
+
+---
+
+## Session 132 — 2027-01-02 — Default AI model switched to z-ai/glm-5.3-flash
+
+### Changes
+
+- Changed the default `AI_MODEL` from `deepseek-ai/deepseek-v4-flash` to `z-ai/glm-5.3-flash` (`internal/config/config.go`) so a deploy without an explicit `AI_MODEL` uses the new model across enrichment, explanations, admin assist, and Atlas.
+- Updated config default test, `.env.example`, `README.md`, `CLAUDE.md` config row, and the enricher startup log to report the active model instead of a hard-coded "DeepSeek V4 Flash" label.
+- Render env: set `AI_API_KEY` to the rotated key (pasted key must be revoked) and remove/override any explicit `AI_MODEL` still pinned to the old model.
+
+### Verification
+
+- `go vet ./internal/... ./cmd/...` clean, `go test ./internal/config ./internal/enricher ./internal/api -count=1` green, `go build ./cmd/server` OK.

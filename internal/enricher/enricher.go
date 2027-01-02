@@ -69,7 +69,7 @@ func NewEnricher(_ context.Context, cfg *config.Config) (*Enricher, error) {
 		time.Duration(cfg.AIRequestTimeoutSeconds)*time.Second,
 		time.Duration(cfg.AIStreamTimeoutSeconds)*time.Second,
 	)
-	slog.Info("enricher: using NVIDIA NIM (DeepSeek V4 Flash)", "max_tokens", cfg.AIMaxTokens, "json_mode", cfg.AIJSONMode)
+	slog.Info("enricher: using NVIDIA NIM", "model", cfg.NVIDIAModel, "max_tokens", cfg.AIMaxTokens, "json_mode", cfg.AIJSONMode)
 	return &Enricher{cfg: cfg, provider: provider}, nil
 }
 

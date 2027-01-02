@@ -963,9 +963,9 @@ REFRESH_TOKEN_EXPIRY_DAYS=7
 
 # AI provider (required) — any OpenAI-compatible chat/completions endpoint.
 # AI_* take priority; NVIDIA_* are legacy fallbacks. Set just AI_API_KEY to
-# plug in a different provider token. Example for z-ai/glm-5.2:
+# plug in a different provider token. Default model is z-ai/glm-5.3-flash:
 AI_API_KEY=<your-ai-api-key>
-AI_MODEL=z-ai/glm-5.2
+AI_MODEL=z-ai/glm-5.3-flash
 AI_BASE_URL=https://integrate.api.nvidia.com/v1
 AI_MAX_TOKENS=16384        # default 8192; raise for long outputs
 AI_TEMPERATURE=0.2         # default 0.7; lower = more consistent code analysis
