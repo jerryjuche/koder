@@ -1599,6 +1599,7 @@ export async function streamInsightMessage(
     let buffer = "";
     let ok = true;
     let closed = false;
+    let sawFinal = false;
     // An error frame is reported exactly as it arrived; the generic
     // "connection dropped" text must not overwrite the real cause.
     let errorReported = false;
@@ -1633,6 +1634,7 @@ export async function streamInsightMessage(
               errorReported = true;
               handlers.onError?.(frame.error.code, frame.error.message);
             } else if (frame.report && frame.snapshot) {
+              sawFinal = true;
               handlers.onFinal?.(frame as InsightTurnResult);
             }
           }
@@ -1648,6 +1650,12 @@ export async function streamInsightMessage(
       handlers.onError?.(
         "ADMIN_INSIGHTS_FAILED",
         "The connection dropped while the analyst was answering.",
+      );
+    } else if (ok && !sawFinal && !errorReported) {
+      ok = false;
+      handlers.onError?.(
+        "ADMIN_INSIGHTS_FAILED",
+        "The connection dropped before the analyst finished.",
       );
     }
     return { ok };

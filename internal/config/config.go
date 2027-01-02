@@ -16,8 +16,8 @@ type Config struct {
 	DatabaseURL string
 
 	// Auth
-	JWTSecret         string
-	JWTExpiryHours    int
+	JWTSecret          string
+	JWTExpiryHours     int
 	AccessTokenMinutes int
 	RefreshTokenDays   int
 
@@ -36,7 +36,8 @@ type Config struct {
 	AIMaxTokens             int     // source: AI_MAX_TOKENS (default: 8192; e.g. 16384 for z-ai/glm-5.2)
 	AITemperature           float64 // source: AI_TEMPERATURE (default: 0.7; 0.2 for consistent code analysis)
 	AIJSONMode              bool    // source: AI_JSON_MODE (default: false; sends response_format json_object)
-	AIRequestTimeoutSeconds int     // source: AI_REQUEST_TIMEOUT_SECONDS (default: 180; per-attempt response-header / non-stream response timeout)
+	AIRequestTimeoutSeconds int     // source: AI_REQUEST_TIMEOUT_SECONDS (default: 180; per-attempt non-stream timeout)
+	AIStreamTimeoutSeconds  int     // source: AI_STREAM_TIMEOUT_SECONDS (default: 600; total budget for one streaming generation)
 
 	// Execution
 	ExecutorMaxConcurrency int
@@ -253,7 +254,7 @@ func Load() (*Config, error) {
 	}
 	cfg.NVIDIABaseURL = normalizeAIBaseURL(cfg.NVIDIABaseURL)
 
-	// Provider knobs (AI_MAX_TOKENS / AI_TEMPERATURE / AI_JSON_MODE / AI_REQUEST_TIMEOUT_SECONDS)
+	// Provider knobs (AI_MAX_TOKENS / AI_TEMPERATURE / AI_JSON_MODE / AI_REQUEST_TIMEOUT_SECONDS / AI_STREAM_TIMEOUT_SECONDS)
 	aiMaxTokensStr := os.Getenv("AI_MAX_TOKENS")
 	if aiMaxTokensStr == "" {
 		cfg.AIMaxTokens = 8192
@@ -278,10 +279,10 @@ func Load() (*Config, error) {
 
 	cfg.AIJSONMode = envBool("AI_JSON_MODE")
 
-	// AI_REQUEST_TIMEOUT_SECONDS bounds how long a single provider attempt may
-	// wait for response headers (streaming) or the complete response
-	// (non-streaming). Long generations stream with SSE keep-alives and are not
-	// capped by this value, only by the caller's context.
+	// AI_REQUEST_TIMEOUT_SECONDS bounds how long a single non-streaming
+	// provider attempt may wait for the complete response. Streaming
+	// generations use AI_STREAM_TIMEOUT_SECONDS instead: a single shared
+	// budget covering time-to-first-token plus the whole token stream.
 	aiTimeoutStr := os.Getenv("AI_REQUEST_TIMEOUT_SECONDS")
 	if aiTimeoutStr == "" {
 		cfg.AIRequestTimeoutSeconds = 180
@@ -293,6 +294,17 @@ func Load() (*Config, error) {
 		cfg.AIRequestTimeoutSeconds = aiTimeout
 	}
 
+	aiStreamTimeoutStr := os.Getenv("AI_STREAM_TIMEOUT_SECONDS")
+	if aiStreamTimeoutStr == "" {
+		cfg.AIStreamTimeoutSeconds = 600
+	} else {
+		aiStreamTimeout, err := strconv.Atoi(aiStreamTimeoutStr)
+		if err != nil || aiStreamTimeout <= 0 {
+			return nil, fmt.Errorf("AI_STREAM_TIMEOUT_SECONDS must be a positive integer, got %q", aiStreamTimeoutStr)
+		}
+		cfg.AIStreamTimeoutSeconds = aiStreamTimeout
+	}
+
 	slog.Info("config: using AI provider",
 		"provider", cfg.EnrichmentProvider,
 		"model", cfg.NVIDIAModel,
@@ -301,7 +313,8 @@ func Load() (*Config, error) {
 		"max_tokens", cfg.AIMaxTokens,
 		"temperature", cfg.AITemperature,
 		"json_mode", cfg.AIJSONMode,
-		"request_timeout_seconds", cfg.AIRequestTimeoutSeconds)
+		"request_timeout_seconds", cfg.AIRequestTimeoutSeconds,
+		"stream_timeout_seconds", cfg.AIStreamTimeoutSeconds)
 
 	// Execution
 	executorMaxConcurrencyStr := os.Getenv("EXECUTOR_MAX_CONCURRENCY")

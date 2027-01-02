@@ -333,14 +333,17 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		// No generation required — fall through to persistence and framing.
 	} else if canStream {
 		setStreamHeaders(w)
-		stream = newSSEStream(w, flusher)
+		clearWriteDeadline(w)
+		genCtx, cancelGen := context.WithCancel(r.Context())
+		defer cancelGen()
+		stream = newSSEStream(w, flusher, func(error) { cancelGen() })
 		stream.startKeepAlive(15 * time.Second)
 		defer stream.close()
 		stream.comment("analyst connected")
-		result, err = h.generator.GenerateInsightsStream(r.Context(), genReq, func(delta string) error {
+		result, err = h.generator.GenerateInsightsStream(genCtx, genReq, func(delta string) error {
 			select {
-			case <-r.Context().Done():
-				return r.Context().Err()
+			case <-genCtx.Done():
+				return genCtx.Err()
 			default:
 			}
 			if writeErr := stream.frame(sseDeltaFrame{Delta: delta}); writeErr != nil {
@@ -358,7 +361,11 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	if err == nil && result != nil && result.Report != nil {
 		tokensOut = len(result.Report.Summary)/4 + len(result.Report.Highlights)*8
 	}
-	if logErr := h.store.LogAIUsage(r.Context(), adminID, "admin_insights", "", tokensIn, tokensOut, int(duration.Milliseconds()), err == nil, errorText(err)); logErr != nil {
+	// Record usage and persist the turn independently of the request context so
+	// a client disconnect or stream-budget expiry does not lose audit rows.
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(r.Context()), 10*time.Second)
+	defer cancelPersist()
+	if logErr := h.store.LogAIUsage(persistCtx, adminID, "admin_insights", "", tokensIn, tokensOut, int(duration.Milliseconds()), err == nil, errorText(err)); logErr != nil {
 		slog.Warn("insights: failed to log ai usage", "error", logErr)
 	}
 
@@ -367,12 +374,16 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		slog.Warn("insights: conversational turn failed", "thread", threadID, "error", err)
+		slog.Warn("insights: conversational turn failed",
+			"thread", threadID,
+			"duration_ms", duration.Milliseconds(),
+			"context_err", contextErrText(r.Context()),
+			"error", err)
 		if !canStream || cached {
 			respondAIError(w, r, err, "ADMIN_INSIGHTS_FAILED", "The AI could not answer that. Please try again.")
 			return
 		}
-		if errors.Is(err, errStreamWrite) || r.Context().Err() != nil {
+		if errors.Is(err, errStreamWrite) || r.Context().Err() != nil || stream.failed() {
 			return // client disconnected; headers are already sent
 		}
 		_ = stream.frame(aiErrorFrame(err, "ADMIN_INSIGHTS_FAILED", "ADMIN_INSIGHTS_TIMEOUT", "The AI could not answer that. Please try again."))
@@ -380,7 +391,7 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Persist both turns only after a successful answer.
-	userMsg, err := h.store.AppendInsightMessage(r.Context(), &store.NewInsightMessage{
+	userMsg, err := h.store.AppendInsightMessage(persistCtx, &store.NewInsightMessage{
 		ThreadID: threadID.String(),
 		Role:     "user",
 		Content:  question,
@@ -390,7 +401,7 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	reportJSON, _ := json.Marshal(result.Report)
 	snapshotJSON, _ := json.Marshal(snapshot)
-	assistantMsg, err := h.store.AppendInsightMessage(r.Context(), &store.NewInsightMessage{
+	assistantMsg, err := h.store.AppendInsightMessage(persistCtx, &store.NewInsightMessage{
 		ThreadID: threadID.String(),
 		Role:     "assistant",
 		Content:  result.Report.Summary,
@@ -403,7 +414,7 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cacheable && !cached {
-		h.storeCachedReport(r.Context(), adminID, period, questionHash, question, result, snapshot)
+		h.storeCachedReport(persistCtx, adminID, period, questionHash, question, result, snapshot)
 	}
 
 	resp := insightTurnResponse{
@@ -434,10 +445,26 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if logErr := h.store.LogActivity(r.Context(), "info",
+	if logErr := h.store.LogActivity(persistCtx, "info",
 		fmt.Sprintf("Admin AI analyst (%s) in %dms", period, duration.Milliseconds()),
 		"text-brand-cool-accent", "BrainCircuit"); logErr != nil {
 		slog.Warn("insights: failed to log activity", "error", logErr)
+	}
+}
+
+// contextErrText summarises the request context state for failure logs so a
+// client disconnect is distinguishable from a server/upstream timeout.
+func contextErrText(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "deadline_exceeded"
+	case errors.Is(ctx.Err(), context.Canceled):
+		return "canceled"
+	default:
+		return ""
 	}
 }
 
@@ -529,54 +556,101 @@ func truncateRunes(s string, limit int) string {
 
 // sseStream serialises frames written by the request handler with the
 // keep-alive comments a background ticker emits. Without the lock the two
-// would interleave mid-frame and corrupt the stream.
+// would interleave mid-frame and corrupt the stream. A write failure marks the
+// stream failed and invokes onFail once so the handler can cancel the in-flight
+// upstream generation.
 type sseStream struct {
-	mu      sync.Mutex
-	w       http.ResponseWriter
-	flusher http.Flusher
-	ticker  *time.Ticker
-	done    chan struct{}
-	closed  bool
+	mu          sync.Mutex
+	w           http.ResponseWriter
+	flusher     http.Flusher
+	ticker      *time.Ticker
+	done        chan struct{}
+	closed      bool
+	writeFailed bool
+	onFail      func(error)
 }
 
-func newSSEStream(w http.ResponseWriter, flusher http.Flusher) *sseStream {
-	return &sseStream{w: w, flusher: flusher}
+func newSSEStream(w http.ResponseWriter, flusher http.Flusher, onFail func(error)) *sseStream {
+	return &sseStream{w: w, flusher: flusher, onFail: onFail}
+}
+
+// markFailedLocked records the first write failure and returns the callback to
+// invoke after unlocking. The caller must hold s.mu.
+func (s *sseStream) markFailedLocked() func(error) {
+	s.writeFailed = true
+	cb := s.onFail
+	s.onFail = nil
+	return cb
+}
+
+// failed reports whether a write to the client has failed.
+func (s *sseStream) failed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writeFailed
 }
 
 // frame writes one data frame and flushes it.
 func (s *sseStream) frame(v any) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.writeFailed {
+		s.mu.Unlock()
 		return errStreamWrite
 	}
-	return writeSSEFrame(s.w, s.flusher, v)
+	err := writeSSEFrame(s.w, s.flusher, v)
+	var notify func(error)
+	if err != nil {
+		notify = s.markFailedLocked()
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify(err)
+	}
+	return err
 }
 
 // raw writes pre-formatted bytes, such as the terminal [DONE] sentinel.
 func (s *sseStream) raw(payload string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.writeFailed {
+		s.mu.Unlock()
 		return errStreamWrite
 	}
-	if _, err := fmt.Fprint(s.w, payload); err != nil {
-		return err
+	_, err := fmt.Fprint(s.w, payload)
+	if err == nil {
+		s.flusher.Flush()
 	}
-	s.flusher.Flush()
-	return nil
+	var notify func(error)
+	if err != nil {
+		notify = s.markFailedLocked()
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify(err)
+	}
+	return err
 }
 
 // comment writes an SSE comment. Clients ignore it; intermediaries see bytes
-// and keep a connection open while the model is still thinking.
+// and keep a connection open while the model is still thinking. A failed write
+// marks the stream failed (and triggers onFail) so the generation stops.
 func (s *sseStream) comment(text string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.writeFailed {
+		s.mu.Unlock()
 		return
 	}
-	if _, err := fmt.Fprintf(s.w, ": %s\n\n", text); err == nil {
+	_, err := fmt.Fprintf(s.w, ": %s\n\n", text)
+	if err == nil {
 		s.flusher.Flush()
+	}
+	var notify func(error)
+	if err != nil {
+		notify = s.markFailedLocked()
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify(err)
 	}
 }
 

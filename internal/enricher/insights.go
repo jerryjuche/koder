@@ -47,12 +47,12 @@ type AdminInsightsRequest struct {
 // response or the message row.
 type InsightReport struct {
 	Headline        string   `json:"headline"`
-	Summary         string   `json:"summary"`          // markdown chat answer
-	Highlights      []string `json:"highlights"`       // what went well
-	Concerns        []string `json:"concerns"`         // what needs attention
-	Recommendations []string `json:"recommendations"`  // concrete next actions
-	FollowUps       []string `json:"follow_ups"`       // suggested next questions
-	MetricsUsed     []string `json:"metrics_used"`     // snapshot fields cited
+	Summary         string   `json:"summary"`         // markdown chat answer
+	Highlights      []string `json:"highlights"`      // what went well
+	Concerns        []string `json:"concerns"`        // what needs attention
+	Recommendations []string `json:"recommendations"` // concrete next actions
+	FollowUps       []string `json:"follow_ups"`      // suggested next questions
+	MetricsUsed     []string `json:"metrics_used"`    // snapshot fields cited
 }
 
 // AdminInsightsResponse couples the narrative with the snapshot it describes.
@@ -111,10 +111,19 @@ func (e *Enricher) GenerateInsightsStream(ctx context.Context, req *AdminInsight
 		return nil, err
 	}
 
+	promptBytes := len(systemPrompt) + len(userPrompt)
+	started := time.Now()
+	var firstDeltaAt time.Time
+	firstDeltaMs := int64(-1)
+
 	var raw strings.Builder
 	extractor := newNarrativeExtractor("summary")
 
 	streamErr := e.provider.GenerateContentStream(ctx, systemPrompt, userPrompt, func(delta string) error {
+		if firstDeltaAt.IsZero() {
+			firstDeltaAt = time.Now()
+			firstDeltaMs = firstDeltaAt.Sub(started).Milliseconds()
+		}
 		raw.WriteString(delta)
 		if onNarrative == nil {
 			return nil
@@ -125,9 +134,20 @@ func (e *Enricher) GenerateInsightsStream(ctx context.Context, req *AdminInsight
 		return nil
 	})
 	if streamErr != nil {
+		slog.Warn("enricher: admin insights stream failed",
+			"duration_ms", time.Since(started).Milliseconds(),
+			"first_delta_ms", firstDeltaMs,
+			"prompt_bytes", promptBytes,
+			"error", streamErr,
+		)
 		return nil, fmt.Errorf("%w: %w", ErrAIUpstream, streamErr)
 	}
 
+	slog.Info("enricher: admin insights streamed",
+		"duration_ms", time.Since(started).Milliseconds(),
+		"first_delta_ms", firstDeltaMs,
+		"prompt_bytes", promptBytes,
+	)
 	return e.finishInsights(req, raw.String())
 }
 

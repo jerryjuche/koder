@@ -36,7 +36,7 @@ var errStreamWrite = errors.New("stream write failed")
 // AI analysis of Best Practices solutions with a server-side dedupe cache so a
 // given solution is billed to the AI at most once.
 type ExplainHandler struct {
-	store    store.Store
+	store     store.Store
 	explainer Explainer
 }
 
@@ -79,6 +79,16 @@ func setStreamHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+}
+
+// clearWriteDeadline removes the server-wide WriteTimeout deadline for a
+// streaming response. SSE handlers write keep-alive comments while waiting on a
+// slow upstream, so a fixed write deadline would cut the connection before the
+// first byte arrives.
+func clearWriteDeadline(w http.ResponseWriter) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		slog.Warn("stream: could not clear write deadline", "error", err)
+	}
 }
 
 // writeSSEFrame marshals v and writes it as a single "data:" SSE frame, then
@@ -197,6 +207,7 @@ func (h *ExplainHandler) Explain(w http.ResponseWriter, r *http.Request) {
 	// hydrates the panel from "delta" frames and applies the final validated
 	// "explanation" frame when generation completes.
 	setStreamHeaders(w)
+	clearWriteDeadline(w)
 	exp, err := h.explainer.ExplainSolutionStream(r.Context(), solReq, func(delta string) error {
 		select {
 		case <-r.Context().Done():
@@ -328,6 +339,7 @@ func (h *ExplainHandler) ExplainChat(w http.ResponseWriter, r *http.Request) {
 
 	// Stream the answer as Server-Sent Events so tokens render as they arrive.
 	setStreamHeaders(w)
+	clearWriteDeadline(w)
 	answer, err := h.explainer.ExplainChatStream(r.Context(), chatReq, func(delta string) error {
 		select {
 		case <-r.Context().Done():
@@ -357,9 +369,13 @@ func (h *ExplainHandler) ExplainChat(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 }
 
-// logUsage records AI usage with a best-effort write (failures only warn).
+// logUsage records AI usage with a best-effort write (failures only warn). It
+// detaches from the request context so usage is still recorded when the client
+// disconnects or the stream deadline expires.
 func (h *ExplainHandler) logUsage(ctx context.Context, userID uuid.UUID, action, slug string, tokensIn, tokensOut int, duration time.Duration, success bool, errMsg string) {
-	if err := h.store.LogAIUsage(ctx, userID, action, slug, tokensIn, tokensOut, int(duration.Milliseconds()), success, errMsg); err != nil {
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := h.store.LogAIUsage(writeCtx, userID, action, slug, tokensIn, tokensOut, int(duration.Milliseconds()), success, errMsg); err != nil {
 		slog.Warn("explain: failed to log ai usage", "action", action, "error", err)
 	}
 }

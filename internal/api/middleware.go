@@ -96,6 +96,12 @@ func (lrw *loggingResponseWriter) Flush() {
 	}
 }
 
+// Unwrap exposes the underlying ResponseWriter to http.ResponseController so
+// streaming handlers can extend their write deadline through this wrapper.
+func (lrw *loggingResponseWriter) Unwrap() http.ResponseWriter {
+	return lrw.ResponseWriter
+}
+
 // Compile-time guard: the logging wrapper must stay a streaming-capable
 // ResponseWriter. If it ever drops Flush (or another required optional
 // interface), this line fails the build instead of degrading production.
@@ -103,12 +109,12 @@ var _ http.Flusher = (*loggingResponseWriter)(nil)
 
 // RateLimiter implements a per-user sliding window rate limiter.
 type RateLimiter struct {
-	mu       sync.RWMutex
-	limits   map[string]*userRateLimit
-	maxReqs  int
-	window   time.Duration
-	stopCh   chan struct{}
-	stopped  bool
+	mu      sync.RWMutex
+	limits  map[string]*userRateLimit
+	maxReqs int
+	window  time.Duration
+	stopCh  chan struct{}
+	stopped bool
 }
 
 type userRateLimit struct {
@@ -384,12 +390,12 @@ func VerifiedContributorOnly(next http.Handler) http.Handler {
 
 // IPRateLimiter implements a per-IP sliding window rate limiter.
 type IPRateLimiter struct {
-	mu       sync.RWMutex
-	limits   map[string]*userRateLimit
-	maxReqs  int
-	window   time.Duration
-	stopCh   chan struct{}
-	stopped  bool
+	mu      sync.RWMutex
+	limits  map[string]*userRateLimit
+	maxReqs int
+	window  time.Duration
+	stopCh  chan struct{}
+	stopped bool
 }
 
 // NewIPRateLimiter creates a new IP-based rate limiter allowing maxReqs per window.

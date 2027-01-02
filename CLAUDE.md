@@ -254,7 +254,7 @@ Client → chi Router → Middleware Stack → Handler → Store → PostgreSQL
 
 | File             | Lines | Key Exports                                                                                                                                                            |
 | ---------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.go`      | ~397  | `Config` struct (37 fields), `Load()` — env + .env file, fails-fast validation (JWT_MIN_LENGTH=32, port 1-65535), `SANDBOX_REQUEST_TIMEOUT_EXTRA_SECONDS` (default 20), AI knobs `AI_MAX_TOKENS`/`AI_TEMPERATURE`/`AI_JSON_MODE`/`AI_REQUEST_TIMEOUT_SECONDS` (default 180) |
+| `config.go`      | ~397  | `Config` struct (38 fields), `Load()` — env + .env file, fails-fast validation (JWT_MIN_LENGTH=32, port 1-65535), `SANDBOX_REQUEST_TIMEOUT_EXTRA_SECONDS` (default 20), AI knobs `AI_MAX_TOKENS`/`AI_TEMPERATURE`/`AI_JSON_MODE`/`AI_REQUEST_TIMEOUT_SECONDS` (default 180)/`AI_STREAM_TIMEOUT_SECONDS` (default 600) |
 | `config_test.go` | 355   | 24 tests: missing vars, invalid port, environment validation                                                                                                           |
 
 ### 6.11 Dependencies (`go.mod`)

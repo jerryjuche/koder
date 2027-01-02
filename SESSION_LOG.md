@@ -3557,3 +3557,21 @@ Two Python modules (`python-practice`, `python-practicals`) didn't show in the a
 ### Verification
 
 - `go vet ./internal/... ./cmd/...` clean, `go build ./cmd/server` OK, 9/9 backend suites green (`go test ./internal/... -count=1`).
+
+---
+
+## Session 131 — 2027-01-02 — Streaming AI writes no longer die at the 180s server WriteTimeout
+
+### Changes
+
+- **Reported:** after Session 130 deployed, conversational admin analyst turns still failed at exactly 180s with `context canceled` (no streamed text, zero retry logs), then fell back to the generic failure message.
+- **Root cause:** `http.Server.WriteTimeout` in `cmd/server/main.go` is 180s, so every SSE response writable deadline expired at the same instant the connection was dropped; the request context was then canceled mid-upstream call. The 180s per-attempt `AI_REQUEST_TIMEOUT_SECONDS` would also have capped slow first-token latency even with the deadline cleared.
+- **Deadline clearing:** `internal/api/explain.go` gains `clearWriteDeadline(w)` (via `http.NewResponseController`), called after `setStreamHeaders` in all three SSE endpoints (`/ai/explain`, `/ai/explain/chat`, `/admin/ai/threads/{id}/messages`); `loggingResponseWriter` now implements `Unwrap() http.ResponseWriter` so the controller reaches the real response writer through middleware. Regression test drives a stream through `RequestLoggingMiddleware` under a 100ms `WriteTimeout`.
+- **Separate stream budget:** new `AI_STREAM_TIMEOUT_SECONDS` (default **600**, tunable via Render env) + `AIRequestTimeoutSeconds` for non-streaming calls. One shared timeout covers the whole stream (TTFT + generation + pre-content retries); a budget expiry wraps `ErrAITimeout` and emits `ADMIN_INSIGHTS_TIMEOUT`/`EXPLAIN_TIMEOUT` frames; 429/5xx/network failures before any delta still retry.
+- **Cancellation-safe cleanup:** stream write failures mark the stream failed and cancel the upstream generation (`onFail` callback, once); handler skips silent error-frame writes after client disconnect; usage logging and turn persistence use `context.WithoutCancel` + 10s timeout so disconnects/timeouts still record rows. Logs include `duration_ms` and `context_err`; enricher logs `first_delta_ms`, `duration_ms`, `prompt_bytes`.
+- **Frontend:** `streamInsightMessage` now reports `ADMIN_INSIGHTS_FAILED` ("The connection dropped before the analyst finished.") instead of `ok: true` when a stream ends without a final report frame.
+- **Tests:** config +3 (stream timeout default/custom/invalid); enricher stream tests updated for shared budget (timeout not retried, deadline mid-tokens, pre-content 503 retry); new `internal/api/stream_deadline_test.go` (deadline clearing through middleware + sseStream fail-once). `.env.example`, `README.md`, `CLAUDE.md` updated.
+
+### Verification
+
+- `go vet ./internal/... ./cmd/...` clean, `go test ./internal/... -count=1` 9/9 suites green, `go build ./cmd/server` OK, `tsc --noEmit` 0 errors, ESLint 0 errors.

@@ -30,24 +30,24 @@ type enrichmentProvider interface {
 }
 
 type Enricher struct {
-	cfg      *config.Config
-	provider enrichmentProvider
-	mu       sync.Mutex
+	cfg         *config.Config
+	provider    enrichmentProvider
+	mu          sync.Mutex
 	lastRequest time.Time
 }
 
 type enrichedResponse struct {
-	Title           string                        `json:"title"`
-	Statement       string                        `json:"statement"`
-	FuncName        string                        `json:"func_name"`
-	ReturnType      string                        `json:"return_type"`
-	ParamTypes      []string                      `json:"param_types"`
-	ParamNames      []string                      `json:"param_names,omitempty"`
-	Hints           []string                      `json:"hints"`
-	Difficulty      int                           `json:"difficulty"`
-	XPReward        int                           `json:"xp_reward"`
-	Tags            []string                      `json:"tags"`
-	TestCases       []enrichedTestCase            `json:"test_cases"`
+	Title            string                         `json:"title"`
+	Statement        string                         `json:"statement"`
+	FuncName         string                         `json:"func_name"`
+	ReturnType       string                         `json:"return_type"`
+	ParamTypes       []string                       `json:"param_types"`
+	ParamNames       []string                       `json:"param_names,omitempty"`
+	Hints            []string                       `json:"hints"`
+	Difficulty       int                            `json:"difficulty"`
+	XPReward         int                            `json:"xp_reward"`
+	Tags             []string                       `json:"tags"`
+	TestCases        []enrichedTestCase             `json:"test_cases"`
 	LanguageVersions *map[string]store.LanguageSpec `json:"language_versions,omitempty"`
 }
 
@@ -67,6 +67,7 @@ func NewEnricher(_ context.Context, cfg *config.Config) (*Enricher, error) {
 		cfg.AITemperature,
 		cfg.AIJSONMode,
 		time.Duration(cfg.AIRequestTimeoutSeconds)*time.Second,
+		time.Duration(cfg.AIStreamTimeoutSeconds)*time.Second,
 	)
 	slog.Info("enricher: using NVIDIA NIM (DeepSeek V4 Flash)", "max_tokens", cfg.AIMaxTokens, "json_mode", cfg.AIJSONMode)
 	return &Enricher{cfg: cfg, provider: provider}, nil
@@ -272,27 +273,27 @@ const (
 
 // AIAssistRequest is the payload for a targeted AI editing action.
 type AIAssistRequest struct {
-	Action     AIAssistAction  `json:"action"`
-	Problem    *store.Problem  `json:"problem"`
-	Message    string          `json:"message,omitempty"`
+	Action     AIAssistAction   `json:"action"`
+	Problem    *store.Problem   `json:"problem"`
+	Message    string           `json:"message,omitempty"`
 	TestCases  []store.TestCase `json:"test_cases,omitempty"`
-	Difficulty *int            `json:"difficulty,omitempty"`
+	Difficulty *int             `json:"difficulty,omitempty"`
 }
 
 // AIAssistResponse contains only the fields the AI changed for a given action.
 type AIAssistResponse struct {
-	Statement         *string                       `json:"statement,omitempty"`
-	Hints             []string                      `json:"hints,omitempty"`
-	Constraints       *string                       `json:"constraints,omitempty"`
-	LearningObjective *string                       `json:"learning_objective,omitempty"`
-	FuncName          *string                       `json:"func_name,omitempty"`
-	ReturnType        *string                       `json:"return_type,omitempty"`
-	ParamTypes        []string                      `json:"param_types,omitempty"`
+	Statement         *string                        `json:"statement,omitempty"`
+	Hints             []string                       `json:"hints,omitempty"`
+	Constraints       *string                        `json:"constraints,omitempty"`
+	LearningObjective *string                        `json:"learning_objective,omitempty"`
+	FuncName          *string                        `json:"func_name,omitempty"`
+	ReturnType        *string                        `json:"return_type,omitempty"`
+	ParamTypes        []string                       `json:"param_types,omitempty"`
 	LanguageVersions  *map[string]store.LanguageSpec `json:"language_versions,omitempty"`
-	TestCases         []store.TestCase              `json:"test_cases,omitempty"`
-	Difficulty        *int                          `json:"difficulty,omitempty"`
-	XPReward          *int                          `json:"xp_reward,omitempty"`
-	Explanation       string                        `json:"explanation"`
+	TestCases         []store.TestCase               `json:"test_cases,omitempty"`
+	Difficulty        *int                           `json:"difficulty,omitempty"`
+	XPReward          *int                           `json:"xp_reward,omitempty"`
+	Explanation       string                         `json:"explanation"`
 }
 
 // ExplainSolutionRequest is the input for analyzing a best-practice solution.
@@ -368,13 +369,13 @@ func (e *Enricher) AIAssistProblem(ctx context.Context, req *AIAssistRequest) (*
 	)
 
 	var parsed struct {
-		Statement         *string                       `json:"statement"`
-		Hints             []string                      `json:"hints"`
-		Constraints       *string                       `json:"constraints"`
-		LearningObjective *string                       `json:"learning_objective"`
-		FuncName          *string                       `json:"func_name"`
-		ReturnType        *string                       `json:"return_type"`
-		ParamTypes        []string                      `json:"param_types"`
+		Statement         *string                        `json:"statement"`
+		Hints             []string                       `json:"hints"`
+		Constraints       *string                        `json:"constraints"`
+		LearningObjective *string                        `json:"learning_objective"`
+		FuncName          *string                        `json:"func_name"`
+		ReturnType        *string                        `json:"return_type"`
+		ParamTypes        []string                       `json:"param_types"`
 		LanguageVersions  *map[string]store.LanguageSpec `json:"language_versions"`
 		TestCases         []struct {
 			Input    any    `json:"input_json"`
@@ -785,21 +786,21 @@ func clampScore(v int) int {
 
 func buildProblemContext(p *store.Problem) string {
 	b, _ := json.Marshal(map[string]any{
-		"slug":                p.Slug,
-		"title":               p.Title,
-		"statement":           p.Statement,
-		"constraints":         p.Constraints,
-		"learning_objective":  p.LearningObjective,
-		"func_name":           p.FuncName,
-		"return_type":         p.ReturnType,
-		"param_types":         p.ParamTypes,
-		"hints":               p.Hints,
-		"difficulty":          p.Difficulty,
-		"xp_reward":           p.XPReward,
-		"tags":                p.Tags,
-		"language_versions":   p.LanguageVersions,
-		"module":              p.Module,
-		"language":            p.Language,
+		"slug":               p.Slug,
+		"title":              p.Title,
+		"statement":          p.Statement,
+		"constraints":        p.Constraints,
+		"learning_objective": p.LearningObjective,
+		"func_name":          p.FuncName,
+		"return_type":        p.ReturnType,
+		"param_types":        p.ParamTypes,
+		"hints":              p.Hints,
+		"difficulty":         p.Difficulty,
+		"xp_reward":          p.XPReward,
+		"tags":               p.Tags,
+		"language_versions":  p.LanguageVersions,
+		"module":             p.Module,
+		"language":           p.Language,
 	})
 	return string(b)
 }
@@ -1027,6 +1028,7 @@ func (e *Enricher) waitForRateLimit(ctx context.Context) error {
 
 const (
 	defaultAIRequestTimeout = 180 * time.Second
+	defaultAIStreamTimeout  = 600 * time.Second
 	maxProviderAttempts     = 3
 	providerRetryBaseDelay  = 1 * time.Second
 )
@@ -1039,6 +1041,7 @@ type nvidiaProvider struct {
 	temperature    float64
 	jsonMode       bool
 	requestTimeout time.Duration
+	streamTimeout  time.Duration
 	retryBaseDelay time.Duration
 	httpClient     *http.Client
 }
@@ -1063,8 +1066,8 @@ type nvidiaRequest struct {
 
 type nvidiaResponse struct {
 	Choices []struct {
-		Index         int    `json:"index"`
-		Message       struct {
+		Index   int `json:"index"`
+		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
@@ -1091,19 +1094,22 @@ type nvidiaStreamChunk struct {
 	} `json:"error,omitempty"`
 }
 
-func newNvidiaProvider(apiKey, model, baseURL string, maxTokens int, temperature float64, jsonMode bool, requestTimeout time.Duration) *nvidiaProvider {
+func newNvidiaProvider(apiKey, model, baseURL string, maxTokens int, temperature float64, jsonMode bool, requestTimeout, streamTimeout time.Duration) *nvidiaProvider {
 	if requestTimeout <= 0 {
 		requestTimeout = defaultAIRequestTimeout
 	}
-	// Bound the wait for response headers per attempt. The client has no global
-	// Timeout so an in-progress token stream is not cut off; streaming calls are
-	// bounded by the caller's context, non-streaming calls by a per-attempt
-	// context deadline.
+	if streamTimeout <= 0 {
+		streamTimeout = defaultAIStreamTimeout
+	}
+	// The client has no global Timeout and the transport has no
+	// ResponseHeaderTimeout: every attempt is bounded by its own request
+	// context instead. Non-streaming calls get a fresh per-attempt deadline
+	// (requestTimeout); a streaming call shares one budget (streamTimeout) that
+	// covers time-to-first-token plus the whole token stream.
 	transport := &http.Transport{}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
 		transport = base.Clone()
 	}
-	transport.ResponseHeaderTimeout = requestTimeout
 	return &nvidiaProvider{
 		apiKey:         apiKey,
 		model:          model,
@@ -1112,6 +1118,7 @@ func newNvidiaProvider(apiKey, model, baseURL string, maxTokens int, temperature
 		temperature:    temperature,
 		jsonMode:       jsonMode,
 		requestTimeout: requestTimeout,
+		streamTimeout:  streamTimeout,
 		retryBaseDelay: providerRetryBaseDelay,
 		httpClient:     &http.Client{Transport: transport},
 	}
@@ -1208,23 +1215,32 @@ func classifyTransportError(parentCtx context.Context, err error) (wrapped error
 }
 
 // doStreamRequest performs streaming request attempts, parsing SSE "data:"
-// frames. Returns nil on [DONE] or when the stream closes cleanly. Retries
-// transient failures only before any content has been delivered.
+// frames. Returns nil on [DONE] or when the stream closes cleanly. The whole
+// logical stream shares one streamTimeout budget (covering time-to-first-token,
+// token streaming and any pre-content retries). Transient failures are retried
+// only before any content has been delivered; a timeout consumes the budget and
+// is never retried.
 func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, onDelta func(string) error) error {
+	streamCtx, cancel := context.WithTimeout(ctx, n.streamTimeout)
+	defer cancel()
+
 	var lastErr error
 	for attempt := 0; attempt < maxProviderAttempts; attempt++ {
 		if attempt > 0 {
-			if err := n.sleepBackoff(ctx, attempt-1); err != nil {
+			if err := n.sleepBackoff(streamCtx, attempt-1); err != nil {
+				if streamCtx.Err() != nil && ctx.Err() == nil {
+					return fmt.Errorf("%w: %w", ErrAITimeout, err)
+				}
 				return err
 			}
 		}
 
-		delivered, retryable, err := n.doStreamAttempt(ctx, payload, onDelta)
+		delivered, retryable, err := n.doStreamAttempt(streamCtx, ctx, payload, onDelta)
 		if err == nil {
 			return nil
 		}
 		lastErr = err
-		if delivered || !retryable || attempt == maxProviderAttempts-1 {
+		if delivered || !retryable || streamCtx.Err() != nil || attempt == maxProviderAttempts-1 {
 			return err
 		}
 		slog.Warn("nvidia stream failed before any content, retrying",
@@ -1236,10 +1252,12 @@ func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, on
 	return lastErr
 }
 
-// doStreamAttempt performs one streaming request attempt. It reports whether
+// doStreamAttempt performs one streaming request attempt inside the shared
+// stream budget (ctx). requestCtx is the caller's context, used to tell a
+// client disconnect apart from the stream budget expiring. It reports whether
 // any content was delivered (after which retrying would duplicate output) and
 // whether the failure is transient.
-func (n *nvidiaProvider) doStreamAttempt(ctx context.Context, payload []byte, onDelta func(string) error) (delivered bool, retryable bool, err error) {
+func (n *nvidiaProvider) doStreamAttempt(ctx, requestCtx context.Context, payload []byte, onDelta func(string) error) (delivered bool, retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", n.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return false, false, fmt.Errorf("nvidia create request: %w", err)
@@ -1250,7 +1268,7 @@ func (n *nvidiaProvider) doStreamAttempt(ctx context.Context, payload []byte, on
 
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		err, retryable := classifyTransportError(ctx, err)
+		err, retryable := classifyTransportError(requestCtx, err)
 		return false, retryable, err
 	}
 	defer resp.Body.Close()
@@ -1325,7 +1343,7 @@ func (n *nvidiaProvider) doStreamAttempt(ctx context.Context, payload []byte, on
 		return delivered, false, sinkErr
 	}
 	if err := scanner.Err(); err != nil {
-		readErr, retryable := classifyTransportError(ctx, err)
+		readErr, retryable := classifyTransportError(requestCtx, err)
 		return delivered, retryable && !delivered, fmt.Errorf("nvidia stream read failed: %w", readErr)
 	}
 	if !delivered {

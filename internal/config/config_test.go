@@ -245,6 +245,9 @@ func TestLoadConfig_AIKnobDefaults(t *testing.T) {
 	if cfg.AIRequestTimeoutSeconds != 180 {
 		t.Errorf("expected default AIRequestTimeoutSeconds 180, got %d", cfg.AIRequestTimeoutSeconds)
 	}
+	if cfg.AIStreamTimeoutSeconds != 600 {
+		t.Errorf("expected default AIStreamTimeoutSeconds 600, got %d", cfg.AIStreamTimeoutSeconds)
+	}
 }
 
 func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
@@ -253,6 +256,7 @@ func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
 	t.Setenv("AI_TEMPERATURE", "0.2")
 	t.Setenv("AI_JSON_MODE", "true")
 	t.Setenv("AI_REQUEST_TIMEOUT_SECONDS", "240")
+	t.Setenv("AI_STREAM_TIMEOUT_SECONDS", "420")
 
 	cfg, err := Load()
 	if err != nil {
@@ -271,6 +275,9 @@ func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
 	if cfg.AIRequestTimeoutSeconds != 240 {
 		t.Errorf("expected AIRequestTimeoutSeconds 240, got %d", cfg.AIRequestTimeoutSeconds)
 	}
+	if cfg.AIStreamTimeoutSeconds != 420 {
+		t.Errorf("expected AIStreamTimeoutSeconds 420, got %d", cfg.AIStreamTimeoutSeconds)
+	}
 }
 
 func TestLoadConfig_InvalidAIRequestTimeout(t *testing.T) {
@@ -280,6 +287,17 @@ func TestLoadConfig_InvalidAIRequestTimeout(t *testing.T) {
 		t.Setenv("AI_REQUEST_TIMEOUT_SECONDS", v)
 		if _, err := Load(); err == nil {
 			t.Errorf("expected error for AI_REQUEST_TIMEOUT_SECONDS=%q", v)
+		}
+	}
+}
+
+func TestLoadConfig_InvalidAIStreamTimeout(t *testing.T) {
+	requiredEnvVars(t)
+
+	for _, v := range []string{"abc", "0", "-10"} {
+		t.Setenv("AI_STREAM_TIMEOUT_SECONDS", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("expected error for AI_STREAM_TIMEOUT_SECONDS=%q", v)
 		}
 	}
 }
