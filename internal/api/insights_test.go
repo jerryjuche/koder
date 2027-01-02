@@ -131,8 +131,8 @@ func insightsRequest(body string) *http.Request {
 }
 
 type insightsEnvelope struct {
-	Success bool                   `json:"success"`
-	Data    adminInsightsResponse  `json:"data"`
+	Success bool                  `json:"success"`
+	Data    adminInsightsResponse `json:"data"`
 	Error   struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -334,7 +334,7 @@ func TestInsightsTimeoutFailureMapsTo502WithTimeoutDetails(t *testing.T) {
 	if env.Error.Code != "ADMIN_INSIGHTS_FAILED" || env.Error.Details != "timeout" {
 		t.Errorf("unexpected error payload: %+v", env.Error)
 	}
-	if env.Error.Message != "The AI provider took too long to respond. Please try again." {
+	if env.Error.Message != "The AI service is taking longer than expected. Please try again." {
 		t.Errorf("message = %q, want the timeout guidance", env.Error.Message)
 	}
 }
@@ -360,10 +360,10 @@ func TestInsightWindow(t *testing.T) {
 	today := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
 
 	cases := []struct {
-		period     string
-		wantStart  time.Time
-		wantEnd    time.Time
-		wantValid  bool
+		period    string
+		wantStart time.Time
+		wantEnd   time.Time
+		wantValid bool
 	}{
 		{"today", today, now, true},
 		{"yesterday", today.AddDate(0, 0, -1), today, true},

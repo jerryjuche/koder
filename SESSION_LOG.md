@@ -3589,3 +3589,18 @@ Two Python modules (`python-practice`, `python-practicals`) didn't show in the a
 ### Verification
 
 - `go vet ./internal/... ./cmd/...` clean, `go test ./internal/config ./internal/enricher ./internal/api -count=1` green, `go build ./cmd/server` OK.
+
+---
+
+## Session 133 — 2027-01-02 — Insight JSONB persistence fix + longer streaming budget
+
+### Changes
+
+- **Persistence bug (`SQLSTATE 22P02`):** assistant turns and cached reports failed with `invalid input syntax for type json`. Under `QueryExecModeSimpleProtocol`, pgx encodes `[]byte` as bytea. `nullableJSON` now binds JSONB payloads as text, both insert paths use explicit `::jsonb` casts, and `UpsertAdminInsightReport` passes strings for `report`/`snapshot`. Added store regression tests for the helper.
+- **Timeout resilience:** raised default `AI_STREAM_TIMEOUT_SECONDS` from 600 to 900 seconds. A live successful turn took 337.5s to first token and 344.6s total, so the old budget had little headroom for a retry or a slower provider window. Config tests, `.env.example`, `README.md`, and `CLAUDE.md` updated.
+- **Professional timeout copy:** API and SSE timeout errors now read "The AI service is taking longer than expected. Please try again." instead of naming the provider. Handler tests updated.
+
+### Verification
+
+- `go vet ./internal/... ./cmd/...` clean, `go test ./internal/... -count=1` 9/9 suites green, `go build ./cmd/server` OK.
+- Note: if `AI_STREAM_TIMEOUT_SECONDS` is pinned in Render, update it to 900 (or remove it to use the new default).

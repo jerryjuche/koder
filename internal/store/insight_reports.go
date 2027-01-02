@@ -38,7 +38,7 @@ func (s *PostgresStore) GetAdminInsightReport(ctx context.Context, period, quest
 func (s *PostgresStore) UpsertAdminInsightReport(ctx context.Context, adminID uuid.UUID, period, questionHash, question, model string, reportJSON, snapshotJSON []byte) error {
 	query := `
 		INSERT INTO admin_insight_reports (admin_id, period, question_hash, question, model, report, snapshot)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb)
 		ON CONFLICT (period, question_hash) DO UPDATE
 		   SET admin_id = EXCLUDED.admin_id,
 		       question = EXCLUDED.question,
@@ -47,8 +47,10 @@ func (s *PostgresStore) UpsertAdminInsightReport(ctx context.Context, adminID uu
 		       snapshot = EXCLUDED.snapshot,
 		       created_at = NOW()
 	`
+	// The pool runs in QueryExecModeSimpleProtocol; []byte parameters encode as
+	// bytea, so JSONB columns must receive text and an explicit ::jsonb cast.
 	if _, err := s.pool.Exec(ctx, query,
-		adminID, period, questionHash, question, model, reportJSON, snapshotJSON,
+		adminID, period, questionHash, question, model, string(reportJSON), string(snapshotJSON),
 	); err != nil {
 		if isRelationNotExist(err) {
 			return nil

@@ -1028,7 +1028,7 @@ func (e *Enricher) waitForRateLimit(ctx context.Context) error {
 
 const (
 	defaultAIRequestTimeout = 180 * time.Second
-	defaultAIStreamTimeout  = 600 * time.Second
+	defaultAIStreamTimeout  = 900 * time.Second
 	maxProviderAttempts     = 3
 	providerRetryBaseDelay  = 1 * time.Second
 )

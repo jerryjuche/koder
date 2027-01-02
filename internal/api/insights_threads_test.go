@@ -191,7 +191,7 @@ func TestPostMessageTimeoutSendsTimeoutErrorFrame(t *testing.T) {
 	if !strings.Contains(body, "ADMIN_INSIGHTS_TIMEOUT") {
 		t.Errorf("expected ADMIN_INSIGHTS_TIMEOUT frame, got: %s", body)
 	}
-	if !strings.Contains(body, "took too long") {
+	if !strings.Contains(body, "taking longer than expected") {
 		t.Errorf("expected timeout guidance in frame, got: %s", body)
 	}
 	if len(fs.appended) != 0 {

@@ -37,7 +37,7 @@ type Config struct {
 	AITemperature           float64 // source: AI_TEMPERATURE (default: 0.7; 0.2 for consistent code analysis)
 	AIJSONMode              bool    // source: AI_JSON_MODE (default: false; sends response_format json_object)
 	AIRequestTimeoutSeconds int     // source: AI_REQUEST_TIMEOUT_SECONDS (default: 180; per-attempt non-stream timeout)
-	AIStreamTimeoutSeconds  int     // source: AI_STREAM_TIMEOUT_SECONDS (default: 600; total budget for one streaming generation)
+	AIStreamTimeoutSeconds  int     // source: AI_STREAM_TIMEOUT_SECONDS (default: 900; total budget for one streaming generation)
 
 	// Execution
 	ExecutorMaxConcurrency int
@@ -296,7 +296,7 @@ func Load() (*Config, error) {
 
 	aiStreamTimeoutStr := os.Getenv("AI_STREAM_TIMEOUT_SECONDS")
 	if aiStreamTimeoutStr == "" {
-		cfg.AIStreamTimeoutSeconds = 600
+		cfg.AIStreamTimeoutSeconds = 900
 	} else {
 		aiStreamTimeout, err := strconv.Atoi(aiStreamTimeoutStr)
 		if err != nil || aiStreamTimeout <= 0 {

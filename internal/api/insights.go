@@ -266,7 +266,7 @@ func errorText(err error) string {
 func respondAIError(w http.ResponseWriter, r *http.Request, err error, code, message string) {
 	details := classifyAIError(err)
 	if details == "timeout" {
-		message = "The AI provider took too long to respond. Please try again."
+		message = "The AI service is taking longer than expected. Please try again."
 	}
 	if details == "upstream_error" || details == "timeout" {
 		w.Header().Set("Retry-After", "30")
@@ -302,7 +302,7 @@ func classifyAIError(err error) string {
 // show an accurate recovery hint instead of a generic failure.
 func aiErrorFrame(err error, code, timeoutCode, message string) sseErrorFrame {
 	if errors.Is(err, enricher.ErrAITimeout) {
-		return sseErrorFrameFrom(timeoutCode, "The AI provider took too long to respond. Please try again.")
+		return sseErrorFrameFrom(timeoutCode, "The AI service is taking longer than expected. Please try again.")
 	}
 	return sseErrorFrameFrom(code, message)
 }

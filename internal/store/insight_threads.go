@@ -179,7 +179,7 @@ func (s *PostgresStore) AppendInsightMessage(ctx context.Context, msg *NewInsigh
 
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO admin_insight_messages (thread_id, role, content, report, snapshot, model)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6)
 		RETURNING id::text, thread_id::text, role, content, report, snapshot, model, created_at
 	`, threadID, msg.Role, msg.Content, nullableJSON(msg.Report), nullableJSON(msg.Snapshot), msg.Model)
 
@@ -241,9 +241,11 @@ func InsightHistory(messages []InsightMessage, limit int) []InsightThreadHistory
 }
 
 // nullableJSON turns an empty payload into SQL NULL so the column stays clean.
+// The pool runs in QueryExecModeSimpleProtocol, where a []byte argument is
+// encoded as bytea; JSONB columns therefore need text, not raw bytes.
 func nullableJSON(raw json.RawMessage) any {
 	if len(raw) == 0 {
 		return nil
 	}
-	return []byte(raw)
+	return string(raw)
 }

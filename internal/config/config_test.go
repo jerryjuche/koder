@@ -245,8 +245,8 @@ func TestLoadConfig_AIKnobDefaults(t *testing.T) {
 	if cfg.AIRequestTimeoutSeconds != 180 {
 		t.Errorf("expected default AIRequestTimeoutSeconds 180, got %d", cfg.AIRequestTimeoutSeconds)
 	}
-	if cfg.AIStreamTimeoutSeconds != 600 {
-		t.Errorf("expected default AIStreamTimeoutSeconds 600, got %d", cfg.AIStreamTimeoutSeconds)
+	if cfg.AIStreamTimeoutSeconds != 900 {
+		t.Errorf("expected default AIStreamTimeoutSeconds 900, got %d", cfg.AIStreamTimeoutSeconds)
 	}
 }
 
