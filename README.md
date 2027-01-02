@@ -970,6 +970,7 @@ AI_BASE_URL=https://integrate.api.nvidia.com/v1
 AI_MAX_TOKENS=16384        # default 8192; raise for long outputs
 AI_TEMPERATURE=0.2         # default 0.7; lower = more consistent code analysis
 AI_JSON_MODE=true          # default false; send response_format=json_object
+AI_REQUEST_TIMEOUT_SECONDS=180  # default 180; per-attempt provider header/response timeout
 # NVIDIA_API_KEY=<legacy fallback for AI_API_KEY>
 # NVIDIA_MODEL=<legacy fallback for AI_MODEL>
 # NVIDIA_BASE_URL=<legacy fallback for AI_BASE_URL>

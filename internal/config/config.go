@@ -33,9 +33,10 @@ type Config struct {
 	NVIDIABaseURL string // source: AI_BASE_URL or NVIDIA_BASE_URL (default: https://integrate.api.nvidia.com/v1)
 
 	// AI provider knobs — tune per model without code changes.
-	AIMaxTokens   int     // source: AI_MAX_TOKENS (default: 8192; e.g. 16384 for z-ai/glm-5.2)
-	AITemperature float64 // source: AI_TEMPERATURE (default: 0.7; 0.2 for consistent code analysis)
-	AIJSONMode    bool    // source: AI_JSON_MODE (default: false; sends response_format json_object)
+	AIMaxTokens             int     // source: AI_MAX_TOKENS (default: 8192; e.g. 16384 for z-ai/glm-5.2)
+	AITemperature           float64 // source: AI_TEMPERATURE (default: 0.7; 0.2 for consistent code analysis)
+	AIJSONMode              bool    // source: AI_JSON_MODE (default: false; sends response_format json_object)
+	AIRequestTimeoutSeconds int     // source: AI_REQUEST_TIMEOUT_SECONDS (default: 180; per-attempt response-header / non-stream response timeout)
 
 	// Execution
 	ExecutorMaxConcurrency int
@@ -252,7 +253,7 @@ func Load() (*Config, error) {
 	}
 	cfg.NVIDIABaseURL = normalizeAIBaseURL(cfg.NVIDIABaseURL)
 
-	// Provider knobs (AI_MAX_TOKENS / AI_TEMPERATURE / AI_JSON_MODE)
+	// Provider knobs (AI_MAX_TOKENS / AI_TEMPERATURE / AI_JSON_MODE / AI_REQUEST_TIMEOUT_SECONDS)
 	aiMaxTokensStr := os.Getenv("AI_MAX_TOKENS")
 	if aiMaxTokensStr == "" {
 		cfg.AIMaxTokens = 8192
@@ -277,6 +278,21 @@ func Load() (*Config, error) {
 
 	cfg.AIJSONMode = envBool("AI_JSON_MODE")
 
+	// AI_REQUEST_TIMEOUT_SECONDS bounds how long a single provider attempt may
+	// wait for response headers (streaming) or the complete response
+	// (non-streaming). Long generations stream with SSE keep-alives and are not
+	// capped by this value, only by the caller's context.
+	aiTimeoutStr := os.Getenv("AI_REQUEST_TIMEOUT_SECONDS")
+	if aiTimeoutStr == "" {
+		cfg.AIRequestTimeoutSeconds = 180
+	} else {
+		aiTimeout, err := strconv.Atoi(aiTimeoutStr)
+		if err != nil || aiTimeout <= 0 {
+			return nil, fmt.Errorf("AI_REQUEST_TIMEOUT_SECONDS must be a positive integer, got %q", aiTimeoutStr)
+		}
+		cfg.AIRequestTimeoutSeconds = aiTimeout
+	}
+
 	slog.Info("config: using AI provider",
 		"provider", cfg.EnrichmentProvider,
 		"model", cfg.NVIDIAModel,
@@ -284,7 +300,8 @@ func Load() (*Config, error) {
 		"key_source", firstEnvName("AI_API_KEY", "NVIDIA_API_KEY"),
 		"max_tokens", cfg.AIMaxTokens,
 		"temperature", cfg.AITemperature,
-		"json_mode", cfg.AIJSONMode)
+		"json_mode", cfg.AIJSONMode,
+		"request_timeout_seconds", cfg.AIRequestTimeoutSeconds)
 
 	// Execution
 	executorMaxConcurrencyStr := os.Getenv("EXECUTOR_MAX_CONCURRENCY")

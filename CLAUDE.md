@@ -254,7 +254,7 @@ Client → chi Router → Middleware Stack → Handler → Store → PostgreSQL
 
 | File             | Lines | Key Exports                                                                                                                                                            |
 | ---------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `config.go`      | 374   | `Config` struct (36 fields), `Load()` — env + .env file, fails-fast validation (JWT_MIN_LENGTH=32, port 1-65535), `SANDBOX_REQUEST_TIMEOUT_EXTRA_SECONDS` (default 20), AI knobs `AI_MAX_TOKENS`/`AI_TEMPERATURE`/`AI_JSON_MODE` |
+| `config.go`      | ~397  | `Config` struct (37 fields), `Load()` — env + .env file, fails-fast validation (JWT_MIN_LENGTH=32, port 1-65535), `SANDBOX_REQUEST_TIMEOUT_EXTRA_SECONDS` (default 20), AI knobs `AI_MAX_TOKENS`/`AI_TEMPERATURE`/`AI_JSON_MODE`/`AI_REQUEST_TIMEOUT_SECONDS` (default 180) |
 | `config_test.go` | 355   | 24 tests: missing vars, invalid port, environment validation                                                                                                           |
 
 ### 6.11 Dependencies (`go.mod`)
@@ -1735,6 +1735,14 @@ NEXT_PUBLIC_GOOGLE_CLIENT_ID=<google-client-id>
 - Added Known Issues #12–15 (`.bak` file, `.exe` binaries, empty `docs/` dirs, unused markdown deps)
 
 ---
+
+### 2027-01-02 — Session 130: AI provider timeout resilience (admin analyst + explain streams)
+
+- **Reported:** admin insights turn failed with `nvidia request failed: ... context deadline exceeded (Client.Timeout exceeded while awaiting headers)` — a hard-coded 120s `http.Client.Timeout` on the NVIDIA provider killed slow responses.
+- **Config:** `AI_REQUEST_TIMEOUT_SECONDS` (default **180**, > 0) → `Config.AIRequestTimeoutSeconds`; documented in `.env.example` + `README.md`; `config_test.go` covers default/override/invalid.
+- **Provider (`internal/enricher/enricher.go`):** removed the global `http.Client.Timeout`; `Transport.ResponseHeaderTimeout` bounds per-attempt header wait, non-streaming calls get a fresh per-attempt `context.WithTimeout`, and streams are bounded only by the caller context. Both paths retry up to 3 attempts (1s/2s backoff) on timeouts, network errors, and HTTP 429/502/503/504 — streams never retry after any delta; client cancel is never retried.
+- **Error surfacing:** new `ErrAITimeout` sentinel preserved through `%w: %w` wraps; `classifyAIError` → `details: "timeout"` (+ `Retry-After: 30`); SSE streams emit `ADMIN_INSIGHTS_TIMEOUT` / `EXPLAIN_TIMEOUT` / `EXPLAIN_CHAT_TIMEOUT`; disconnect detection uses `r.Context().Err()`.
+- **Tests:** +8 (5 enricher, 1 config, 2 api).
 
 ### 2026-11-23 — Session 129: Conversational admin analyst — saved threads, streaming, XP/levels and drill-down
 

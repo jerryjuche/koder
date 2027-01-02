@@ -3540,3 +3540,20 @@ Two Python modules (`python-practice`, `python-practicals`) didn't show in the a
 ### Verification
 
 - `tsc --noEmit` 0 errors, ESLint 0 errors, `next build` success (first attempt hit a transient Windows build-worker crash `0xC0000409` during "Collecting page data" — not a code error, retry passed); pushed to `origin/update`.
+
+---
+
+## Session 130 — 2027-01-02 — AI provider timeout resilience (admin analyst + explain streams)
+
+### Changes
+
+- **Reported:** admin insights turn failed with `nvidia request failed: ... context deadline exceeded (Client.Timeout exceeded while awaiting headers)` — the provider used a hard-coded 120s `http.Client.Timeout`, so a slow NVIDIA queue response failed the whole turn.
+- **Config:** new `AI_REQUEST_TIMEOUT_SECONDS` (default **180**, must be > 0) → `Config.AIRequestTimeoutSeconds`; `.env.example`, `README.md`, `config_test.go` updated.
+- **Provider timeout model** (`internal/enricher/enricher.go`): dropped the single `http.Client.Timeout`; `Transport.ResponseHeaderTimeout` now bounds time-to-headers per attempt, non-streaming requests get a fresh per-attempt `context.WithTimeout`, and long SSE streams are bounded only by the caller context (so a streaming answer is never cut off mid-generation).
+- **Transient retries:** non-stream and stream requests retry up to 3 attempts (1s then 2s backoff) on network/timeout errors and HTTP 429/502/503/504; streaming never retries after any delta was delivered (no duplicated output). Client cancel/deadline is never retried.
+- **`ErrAITimeout` sentinel:** provider timeouts wrap `ErrAITimeout`; Enricher wraps preserve the inner chain (`%w: %w`), so `classifyAIError` now returns `details: "timeout"` with `Retry-After: 30` and the message "The AI provider took too long to respond. Please try again." SSE streams emit `ADMIN_INSIGHTS_TIMEOUT` / `EXPLAIN_TIMEOUT` / `EXPLAIN_CHAT_TIMEOUT` frames. Client disconnects are detected via `r.Context().Err()` instead of misclassifying upstream timeouts as disconnects.
+- **Tests:** enricher +5 (retry non-stream, stream retry before headers, timeout sentinel, no retry on client cancel, insights sentinel preservation), config +1, api +2 (insights timeout 502 details, thread timeout SSE frame).
+
+### Verification
+
+- `go vet ./internal/... ./cmd/...` clean, `go build ./cmd/server` OK, 9/9 backend suites green (`go test ./internal/... -count=1`).

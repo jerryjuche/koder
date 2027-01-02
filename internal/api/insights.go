@@ -265,7 +265,10 @@ func errorText(err error) string {
 // back off instead of hammering a degraded free-tier endpoint.
 func respondAIError(w http.ResponseWriter, r *http.Request, err error, code, message string) {
 	details := classifyAIError(err)
-	if details == "upstream_error" {
+	if details == "timeout" {
+		message = "The AI provider took too long to respond. Please try again."
+	}
+	if details == "upstream_error" || details == "timeout" {
 		w.Header().Set("Retry-After", "30")
 	}
 
@@ -285,9 +288,21 @@ func classifyAIError(err error) string {
 		return "validation_error"
 	case errors.Is(err, enricher.ErrAIInvalidResponse):
 		return "invalid_response"
+	case errors.Is(err, enricher.ErrAITimeout):
+		return "timeout"
 	case errors.Is(err, enricher.ErrAIUpstream):
 		return "upstream_error"
 	default:
 		return "unknown_error"
 	}
+}
+
+// aiErrorFrame builds the mid-stream error frame for a failed AI generation.
+// Timeouts get a dedicated machine code and user-facing message so the UI can
+// show an accurate recovery hint instead of a generic failure.
+func aiErrorFrame(err error, code, timeoutCode, message string) sseErrorFrame {
+	if errors.Is(err, enricher.ErrAITimeout) {
+		return sseErrorFrameFrom(timeoutCode, "The AI provider took too long to respond. Please try again.")
+	}
+	return sseErrorFrameFrom(code, message)
 }

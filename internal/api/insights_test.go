@@ -316,6 +316,29 @@ func TestInsightsUpstreamFailureMapsTo502(t *testing.T) {
 	}
 }
 
+func TestInsightsTimeoutFailureMapsTo502WithTimeoutDetails(t *testing.T) {
+	fs := &insightsFakeStore{}
+	fg := &fakeInsightGenerator{err: fmt.Errorf("%w: %w", enricher.ErrAIUpstream, enricher.ErrAITimeout)}
+	h := NewInsightsHandler(fs, fg)
+
+	rec := httptest.NewRecorder()
+	h.Generate(rec, insightsRequest(`{"period":"week"}`))
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Retry-After"); got != "30" {
+		t.Errorf("Retry-After = %q, want 30", got)
+	}
+	env := decodeInsightsEnvelope(t, rec)
+	if env.Error.Code != "ADMIN_INSIGHTS_FAILED" || env.Error.Details != "timeout" {
+		t.Errorf("unexpected error payload: %+v", env.Error)
+	}
+	if env.Error.Message != "The AI provider took too long to respond. Please try again." {
+		t.Errorf("message = %q, want the timeout guidance", env.Error.Message)
+	}
+}
+
 func TestInsightsSnapshotFailureIsServerError(t *testing.T) {
 	fs := &insightsFakeStore{snapshotErr: errors.New("db down")}
 	fg := &fakeInsightGenerator{}

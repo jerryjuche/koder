@@ -164,6 +164,23 @@ func TestGenerateInsightsWrapsUpstreamFailure(t *testing.T) {
 	}
 }
 
+func TestGenerateInsightsPreservesTimeoutSentinel(t *testing.T) {
+	fp := &fakeProvider{err: fmt.Errorf("%w: context deadline exceeded", ErrAITimeout)}
+	e := &Enricher{cfg: &config.Config{}, provider: fp}
+
+	_, err := e.GenerateInsights(context.Background(), &AdminInsightsRequest{
+		Question: "How was today?",
+		Period:   "today",
+		Snapshot: testInsightsSnapshot(),
+	})
+	if !errors.Is(err, ErrAIUpstream) {
+		t.Errorf("err = %v, want ErrAIUpstream", err)
+	}
+	if !errors.Is(err, ErrAITimeout) {
+		t.Errorf("err = %v, want ErrAITimeout", err)
+	}
+}
+
 func TestGenerateInsightsTruncatesHugeQuestion(t *testing.T) {
 	fp := &fakeProvider{out: `{"headline":"H","summary":"## R\n\nThis summary is long enough to validate.","highlights":[]}`}
 	e := &Enricher{cfg: &config.Config{}, provider: fp}

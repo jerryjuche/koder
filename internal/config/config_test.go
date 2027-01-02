@@ -242,6 +242,9 @@ func TestLoadConfig_AIKnobDefaults(t *testing.T) {
 	if cfg.AIJSONMode {
 		t.Error("expected default AIJSONMode false")
 	}
+	if cfg.AIRequestTimeoutSeconds != 180 {
+		t.Errorf("expected default AIRequestTimeoutSeconds 180, got %d", cfg.AIRequestTimeoutSeconds)
+	}
 }
 
 func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
@@ -249,6 +252,7 @@ func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
 	t.Setenv("AI_MAX_TOKENS", "16384")
 	t.Setenv("AI_TEMPERATURE", "0.2")
 	t.Setenv("AI_JSON_MODE", "true")
+	t.Setenv("AI_REQUEST_TIMEOUT_SECONDS", "240")
 
 	cfg, err := Load()
 	if err != nil {
@@ -263,6 +267,20 @@ func TestLoadConfig_AIKnobCustomValues(t *testing.T) {
 	}
 	if !cfg.AIJSONMode {
 		t.Error("expected AIJSONMode true")
+	}
+	if cfg.AIRequestTimeoutSeconds != 240 {
+		t.Errorf("expected AIRequestTimeoutSeconds 240, got %d", cfg.AIRequestTimeoutSeconds)
+	}
+}
+
+func TestLoadConfig_InvalidAIRequestTimeout(t *testing.T) {
+	requiredEnvVars(t)
+
+	for _, v := range []string{"abc", "0", "-10"} {
+		t.Setenv("AI_REQUEST_TIMEOUT_SECONDS", v)
+		if _, err := Load(); err == nil {
+			t.Errorf("expected error for AI_REQUEST_TIMEOUT_SECONDS=%q", v)
+		}
 	}
 }
 

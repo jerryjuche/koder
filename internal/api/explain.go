@@ -212,10 +212,10 @@ func (h *ExplainHandler) Explain(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logUsage(r.Context(), userUUID, "explain_solution", sol.ProblemSlug, tokensIn, 5, duration, false, err.Error())
 		slog.Warn("explain: ai generation failed", "submission_id", submissionUUID, "error", err)
-		if errors.Is(err, errStreamWrite) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errStreamWrite) || r.Context().Err() != nil {
 			return // client disconnected; headers already sent
 		}
-		_ = writeSSEFrame(w, flusher, sseErrorFrameFrom("EXPLAIN_FAILED", "The AI could not analyze this solution. Please try again."))
+		_ = writeSSEFrame(w, flusher, aiErrorFrame(err, "EXPLAIN_FAILED", "EXPLAIN_TIMEOUT", "The AI could not analyze this solution. Please try again."))
 		return
 	}
 
@@ -343,10 +343,10 @@ func (h *ExplainHandler) ExplainChat(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.logUsage(r.Context(), userUUID, "explain_chat", sol.ProblemSlug, tokensIn, 5, duration, false, err.Error())
 		slog.Warn("explain: chat generation failed", "submission_id", submissionUUID, "error", err)
-		if errors.Is(err, errStreamWrite) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errStreamWrite) || r.Context().Err() != nil {
 			return // client disconnected; headers already sent
 		}
-		_ = writeSSEFrame(w, flusher, sseErrorFrameFrom("EXPLAIN_CHAT_FAILED", "The AI could not answer. Please try again."))
+		_ = writeSSEFrame(w, flusher, aiErrorFrame(err, "EXPLAIN_CHAT_FAILED", "EXPLAIN_CHAT_TIMEOUT", "The AI could not answer. Please try again."))
 		return
 	}
 

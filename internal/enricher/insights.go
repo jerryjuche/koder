@@ -90,7 +90,7 @@ func (e *Enricher) GenerateInsights(ctx context.Context, req *AdminInsightsReque
 
 	payload, err := e.provider.GenerateContent(ctx, systemPrompt, userPrompt)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAIUpstream, err)
+		return nil, fmt.Errorf("%w: %w", ErrAIUpstream, err)
 	}
 
 	return e.finishInsights(req, payload)
@@ -125,7 +125,7 @@ func (e *Enricher) GenerateInsightsStream(ctx context.Context, req *AdminInsight
 		return nil
 	})
 	if streamErr != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAIUpstream, streamErr)
+		return nil, fmt.Errorf("%w: %w", ErrAIUpstream, streamErr)
 	}
 
 	return e.finishInsights(req, raw.String())

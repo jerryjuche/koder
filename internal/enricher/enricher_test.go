@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jerryjuche/koder/internal/config"
 	"github.com/jerryjuche/koder/internal/store"
@@ -595,7 +597,7 @@ func TestNvidiaProviderStreaming(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := newNvidiaProvider("test-key", "z-ai/glm-5.2", srv.URL, 16384, 0.2, true)
+	p := newNvidiaProvider("test-key", "z-ai/glm-5.2", srv.URL, 16384, 0.2, true, 5*time.Second)
 	var deltas []string
 	err := p.GenerateContentStream(context.Background(), "sys", "user", func(delta string) error {
 		deltas = append(deltas, delta)
@@ -627,7 +629,7 @@ func TestNvidiaProviderStreamingSinkErrorAborts(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false)
+	p := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false, 5*time.Second)
 	err := p.GenerateContentStream(context.Background(), "sys", "user", func(string) error {
 		return errors.New("client gone")
 	})
@@ -636,6 +638,112 @@ func TestNvidiaProviderStreamingSinkErrorAborts(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "client gone") {
 		t.Errorf("expected sink error propagated, got %v", err)
+	}
+}
+
+func TestNvidiaProviderRetriesTimeoutOnNonStream(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			time.Sleep(250 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"choices":[{"index":0,"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+
+	p := newNvidiaProvider("test-key", "m", srv.URL, 1024, 0.2, false, 80*time.Millisecond)
+	p.retryBaseDelay = 10 * time.Millisecond
+
+	out, err := p.GenerateContent(context.Background(), "sys", "user")
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if out != "ok" {
+		t.Errorf("out = %q, want ok", out)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+}
+
+func TestNvidiaProviderStreamRetriesTimeoutBeforeHeaders(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			time.Sleep(250 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	p := newNvidiaProvider("test-key", "m", srv.URL, 1024, 0.2, false, 80*time.Millisecond)
+	p.retryBaseDelay = 10 * time.Millisecond
+
+	var deltas []string
+	err := p.GenerateContentStream(context.Background(), "sys", "user", func(delta string) error {
+		deltas = append(deltas, delta)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("expected retry to succeed, got %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("attempts = %d, want 2", got)
+	}
+	if !reflect.DeepEqual(deltas, []string{"hello"}) {
+		t.Errorf("deltas = %v, want [hello]", deltas)
+	}
+}
+
+func TestNvidiaProviderTimeoutWrapsSentinel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	p := newNvidiaProvider("test-key", "m", srv.URL, 1024, 0.2, false, 40*time.Millisecond)
+	p.retryBaseDelay = 5 * time.Millisecond
+
+	_, err := p.GenerateContent(context.Background(), "sys", "user")
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if !errors.Is(err, ErrAITimeout) {
+		t.Errorf("err = %v, want ErrAITimeout", err)
+	}
+}
+
+func TestNvidiaProviderDoesNotRetryClientCancel(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	p := newNvidiaProvider("test-key", "m", srv.URL, 1024, 0.2, false, 5*time.Second)
+	p.retryBaseDelay = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	_, err := p.GenerateContent(ctx, "sys", "user")
+	if err == nil {
+		t.Fatal("expected client cancellation error")
+	}
+	if errors.Is(err, ErrAITimeout) {
+		t.Errorf("client cancellation must not be classified as an upstream timeout: %v", err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("attempts = %d, want 1 (no retry after client cancel)", got)
 	}
 }
 
@@ -678,7 +786,7 @@ func TestNvidiaProviderRequestBody(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := newNvidiaProvider("test-key", "z-ai/glm-5.2", srv.URL, 16384, 0.2, true)
+	p := newNvidiaProvider("test-key", "z-ai/glm-5.2", srv.URL, 16384, 0.2, true, 5*time.Second)
 	out, err := p.GenerateContent(context.Background(), "sys", "user")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -700,7 +808,7 @@ func TestNvidiaProviderRequestBody(t *testing.T) {
 	}
 
 	got = nvidiaRequest{}
-	p2 := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false)
+	p2 := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false, 5*time.Second)
 	if _, err := p2.GenerateContent(context.Background(), "sys", "user"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -719,7 +827,7 @@ func TestNvidiaProviderTruncationIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false)
+	p := newNvidiaProvider("test-key", "m", srv.URL, 8192, 0.7, false, 5*time.Second)
 	_, err := p.GenerateContent(context.Background(), "sys", "user")
 	if err == nil {
 		t.Fatal("expected truncation to be an error")

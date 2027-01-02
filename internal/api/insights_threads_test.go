@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,6 +175,27 @@ func TestPostMessageStreamsPersistsAndKeepsHistory(t *testing.T) {
 	}
 	if thread.Title == "New conversation" {
 		t.Errorf("thread was not renamed from the first question")
+	}
+}
+
+func TestPostMessageTimeoutSendsTimeoutErrorFrame(t *testing.T) {
+	thread := newThread()
+	fs := &threadFakeStore{thread: thread}
+	fg := &fakeInsightGenerator{err: fmt.Errorf("%w: %w", enricher.ErrAIUpstream, enricher.ErrAITimeout)}
+	h := NewInsightsHandler(fs, fg)
+
+	rec := httptest.NewRecorder()
+	h.PostMessage(rec, threadRequest(http.MethodPost, `{"question":"how was today?","period":"today"}`, thread.ID))
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "ADMIN_INSIGHTS_TIMEOUT") {
+		t.Errorf("expected ADMIN_INSIGHTS_TIMEOUT frame, got: %s", body)
+	}
+	if !strings.Contains(body, "took too long") {
+		t.Errorf("expected timeout guidance in frame, got: %s", body)
+	}
+	if len(fs.appended) != 0 {
+		t.Errorf("timed-out turn must not persist messages, got %d", len(fs.appended))
 	}
 }
 

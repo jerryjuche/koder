@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -65,6 +66,7 @@ func NewEnricher(_ context.Context, cfg *config.Config) (*Enricher, error) {
 		cfg.AIMaxTokens,
 		cfg.AITemperature,
 		cfg.AIJSONMode,
+		time.Duration(cfg.AIRequestTimeoutSeconds)*time.Second,
 	)
 	slog.Info("enricher: using NVIDIA NIM (DeepSeek V4 Flash)", "max_tokens", cfg.AIMaxTokens, "json_mode", cfg.AIJSONMode)
 	return &Enricher{cfg: cfg, provider: provider}, nil
@@ -327,6 +329,11 @@ var (
 	ErrAIInvalidResponse = errors.New("ai invalid response")
 	// ErrAIValidation wraps valid JSON that is missing required sections.
 	ErrAIValidation = errors.New("ai response missing required fields")
+	// ErrAITimeout wraps provider attempts that exceeded
+	// AI_REQUEST_TIMEOUT_SECONDS waiting for response headers or the complete
+	// response. Callers wrap it alongside ErrAIUpstream so handlers can tell a
+	// slow provider from other upstream failures.
+	ErrAITimeout = errors.New("ai upstream timeout")
 )
 
 // AIAssistProblem performs a targeted AI editing action on a problem.
@@ -455,7 +462,7 @@ func (e *Enricher) ExplainSolution(ctx context.Context, req *ExplainSolutionRequ
 
 	payload, err := e.provider.GenerateContent(ctx, buildExplainSystemPrompt(req.Language), buildExplainUserPrompt(req))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAIUpstream, err)
+		return nil, fmt.Errorf("%w: %w", ErrAIUpstream, err)
 	}
 
 	return e.parseExplainSolution(payload)
@@ -483,7 +490,7 @@ func (e *Enricher) ExplainSolutionStream(ctx context.Context, req *ExplainSoluti
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrAIUpstream, err)
+		return nil, fmt.Errorf("%w: %w", ErrAIUpstream, err)
 	}
 
 	return e.parseExplainSolution(sb.String())
@@ -566,7 +573,7 @@ func (e *Enricher) ExplainChat(ctx context.Context, req *ExplainChatRequest) (st
 
 	payload, err := e.provider.GenerateContent(ctx, buildExplainChatSystemPrompt(req.Language), buildExplainChatUserPrompt(req))
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrAIUpstream, err)
+		return "", fmt.Errorf("%w: %w", ErrAIUpstream, err)
 	}
 
 	answer := strings.TrimSpace(payload)
@@ -602,7 +609,7 @@ func (e *Enricher) ExplainChatStream(ctx context.Context, req *ExplainChatReques
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrAIUpstream, err)
+		return "", fmt.Errorf("%w: %w", ErrAIUpstream, err)
 	}
 
 	answer := strings.TrimSpace(sb.String())
@@ -1018,14 +1025,22 @@ func (e *Enricher) waitForRateLimit(ctx context.Context) error {
 	return nil
 }
 
+const (
+	defaultAIRequestTimeout = 180 * time.Second
+	maxProviderAttempts     = 3
+	providerRetryBaseDelay  = 1 * time.Second
+)
+
 type nvidiaProvider struct {
-	apiKey      string
-	model       string
-	baseURL     string
-	maxTokens   int
-	temperature float64
-	jsonMode    bool
-	httpClient  *http.Client
+	apiKey         string
+	model          string
+	baseURL        string
+	maxTokens      int
+	temperature    float64
+	jsonMode       bool
+	requestTimeout time.Duration
+	retryBaseDelay time.Duration
+	httpClient     *http.Client
 }
 
 type nvidiaMessage struct {
@@ -1076,17 +1091,29 @@ type nvidiaStreamChunk struct {
 	} `json:"error,omitempty"`
 }
 
-func newNvidiaProvider(apiKey, model, baseURL string, maxTokens int, temperature float64, jsonMode bool) *nvidiaProvider {
+func newNvidiaProvider(apiKey, model, baseURL string, maxTokens int, temperature float64, jsonMode bool, requestTimeout time.Duration) *nvidiaProvider {
+	if requestTimeout <= 0 {
+		requestTimeout = defaultAIRequestTimeout
+	}
+	// Bound the wait for response headers per attempt. The client has no global
+	// Timeout so an in-progress token stream is not cut off; streaming calls are
+	// bounded by the caller's context, non-streaming calls by a per-attempt
+	// context deadline.
+	transport := &http.Transport{}
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = base.Clone()
+	}
+	transport.ResponseHeaderTimeout = requestTimeout
 	return &nvidiaProvider{
-		apiKey:      apiKey,
-		model:       model,
-		baseURL:     baseURL,
-		maxTokens:   maxTokens,
-		temperature: temperature,
-		jsonMode:    jsonMode,
-		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
-		},
+		apiKey:         apiKey,
+		model:          model,
+		baseURL:        baseURL,
+		maxTokens:      maxTokens,
+		temperature:    temperature,
+		jsonMode:       jsonMode,
+		requestTimeout: requestTimeout,
+		retryBaseDelay: providerRetryBaseDelay,
+		httpClient:     &http.Client{Transport: transport},
 	}
 }
 
@@ -1111,15 +1138,16 @@ func (n *nvidiaProvider) GenerateContent(ctx context.Context, systemPrompt, user
 		return "", fmt.Errorf("nvidia marshal request: %w", err)
 	}
 
-	return n.doRequest(ctx, payload, 0)
+	return n.doRequest(ctx, payload)
 }
 
 // GenerateContentStream issues a streaming chat/completions request and feeds
 // each content delta to onDelta as it arrives. It returns the first error
 // raised by onDelta (which aborts the stream) so callers can detect a broken
-// client connection and stop writing. 429/503 are retried with exponential
-// backoff only when no content has been delivered yet — retrying a partially
-// consumed stream would duplicate output.
+// client connection and stop writing. Transient failures (timeouts, network
+// errors, 429/502/503/504) are retried with exponential backoff only when no
+// content has been delivered yet — retrying a partially consumed stream would
+// duplicate output.
 func (n *nvidiaProvider) GenerateContentStream(ctx context.Context, systemPrompt, userPrompt string, onDelta func(string) error) error {
 	body := nvidiaRequest{
 		Model: n.model,
@@ -1139,16 +1167,82 @@ func (n *nvidiaProvider) GenerateContentStream(ctx context.Context, systemPrompt
 	if err != nil {
 		return fmt.Errorf("nvidia marshal request: %w", err)
 	}
-
-	return n.doStreamRequest(ctx, payload, 0, onDelta)
+	return n.doStreamRequest(ctx, payload, onDelta)
 }
 
-// doStreamRequest performs one streaming request attempt, parsing SSE
-// "data:" frames. Returns nil on [DONE] or when the stream closes cleanly.
-func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, attempt int, onDelta func(string) error) error {
+// sleepBackoff waits before retry attempt+1, aborting early if the caller's
+// context ends (client disconnected or deadline exceeded).
+func (n *nvidiaProvider) sleepBackoff(ctx context.Context, attempt int) error {
+	wait := n.retryBaseDelay << attempt
+	select {
+	case <-time.After(wait):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// isRetryableStatus reports whether an HTTP status from the provider is a
+// transient condition worth retrying.
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// classifyTransportError wraps a transport failure, marking transient timeouts
+// with ErrAITimeout, and reports whether the attempt can be retried. A
+// cancelled or expired caller context is never retried.
+func classifyTransportError(parentCtx context.Context, err error) (wrapped error, retryable bool) {
+	if parentCtx.Err() != nil || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("nvidia request failed: %w", err), false
+	}
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Errorf("%w: %w", ErrAITimeout, err), true
+	}
+	return fmt.Errorf("nvidia request failed: %w", err), true
+}
+
+// doStreamRequest performs streaming request attempts, parsing SSE "data:"
+// frames. Returns nil on [DONE] or when the stream closes cleanly. Retries
+// transient failures only before any content has been delivered.
+func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, onDelta func(string) error) error {
+	var lastErr error
+	for attempt := 0; attempt < maxProviderAttempts; attempt++ {
+		if attempt > 0 {
+			if err := n.sleepBackoff(ctx, attempt-1); err != nil {
+				return err
+			}
+		}
+
+		delivered, retryable, err := n.doStreamAttempt(ctx, payload, onDelta)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if delivered || !retryable || attempt == maxProviderAttempts-1 {
+			return err
+		}
+		slog.Warn("nvidia stream failed before any content, retrying",
+			"attempt", attempt+1,
+			"max_attempts", maxProviderAttempts,
+			"error", err,
+		)
+	}
+	return lastErr
+}
+
+// doStreamAttempt performs one streaming request attempt. It reports whether
+// any content was delivered (after which retrying would duplicate output) and
+// whether the failure is transient.
+func (n *nvidiaProvider) doStreamAttempt(ctx context.Context, payload []byte, onDelta func(string) error) (delivered bool, retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, "POST", n.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Errorf("nvidia create request: %w", err)
+		return false, false, fmt.Errorf("nvidia create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1156,23 +1250,20 @@ func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, at
 
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("nvidia request failed: %w", err)
+		err, retryable := classifyTransportError(ctx, err)
+		return false, retryable, err
 	}
 	defer resp.Body.Close()
 
-	if (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt < 3 {
-		wait := time.Duration(1<<(attempt+1)) * time.Second
-		slog.Warn("nvidia transient error, retrying stream",
+	if isRetryableStatus(resp.StatusCode) {
+		respBody, _ := io.ReadAll(resp.Body)
+		bodySnippet := truncate(string(respBody), 1000)
+		slog.Warn("nvidia transient HTTP error",
 			"status", resp.StatusCode,
-			"retry_after_sec", wait.Seconds(),
-			"attempt", attempt+1,
+			"stream", true,
+			"body", bodySnippet,
 		)
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		return n.doStreamRequest(ctx, payload, attempt+1, onDelta)
+		return false, true, fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
 	}
 
 	if resp.StatusCode != 200 {
@@ -1185,13 +1276,12 @@ func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, at
 			"stream", true,
 			"body", bodySnippet,
 		)
-		return fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
+		return false, false, fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
 	}
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	delivered := false
 	var sinkErr error
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -1212,11 +1302,12 @@ func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, at
 			continue
 		}
 		if chunk.Error != nil {
-			return fmt.Errorf("nvidia stream error: %s - %s", chunk.Error.Type, chunk.Error.Message)
+			return delivered, false, fmt.Errorf("nvidia stream error: %s - %s", chunk.Error.Type, chunk.Error.Message)
 		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
+
 		content := chunk.Choices[0].Delta.Content
 		if content == "" {
 			continue
@@ -1231,21 +1322,53 @@ func (n *nvidiaProvider) doStreamRequest(ctx context.Context, payload []byte, at
 	}
 
 	if sinkErr != nil {
-		return sinkErr
+		return delivered, false, sinkErr
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("nvidia stream read failed: %w", err)
+		readErr, retryable := classifyTransportError(ctx, err)
+		return delivered, retryable && !delivered, fmt.Errorf("nvidia stream read failed: %w", readErr)
 	}
 	if !delivered {
-		return fmt.Errorf("%w: nvidia stream returned no content", ErrAIInvalidResponse)
+		return false, false, fmt.Errorf("%w: nvidia stream returned no content", ErrAIInvalidResponse)
 	}
-	return nil
+	return true, false, nil
 }
 
-func (n *nvidiaProvider) doRequest(ctx context.Context, payload []byte, attempt int) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", n.baseURL+"/chat/completions", bytes.NewReader(payload))
+func (n *nvidiaProvider) doRequest(ctx context.Context, payload []byte) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < maxProviderAttempts; attempt++ {
+		if attempt > 0 {
+			if err := n.sleepBackoff(ctx, attempt-1); err != nil {
+				return "", err
+			}
+		}
+
+		content, retryable, err := n.doRequestOnce(ctx, payload)
+		if err == nil {
+			return content, nil
+		}
+		lastErr = err
+		if !retryable || attempt == maxProviderAttempts-1 {
+			return "", err
+		}
+		slog.Warn("nvidia request failed, retrying",
+			"attempt", attempt+1,
+			"max_attempts", maxProviderAttempts,
+			"error", err,
+		)
+	}
+	return "", lastErr
+}
+
+func (n *nvidiaProvider) doRequestOnce(ctx context.Context, payload []byte) (content string, retryable bool, err error) {
+	// Each attempt gets a fresh deadline so a slow attempt does not eat the
+	// budget of the retries that follow it.
+	attemptCtx, cancel := context.WithTimeout(ctx, n.requestTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(attemptCtx, "POST", n.baseURL+"/chat/completions", bytes.NewReader(payload))
 	if err != nil {
-		return "", fmt.Errorf("nvidia create request: %w", err)
+		return "", false, fmt.Errorf("nvidia create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -1253,29 +1376,24 @@ func (n *nvidiaProvider) doRequest(ctx context.Context, payload []byte, attempt 
 
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("nvidia request failed: %w", err)
+		reqErr, retry := classifyTransportError(ctx, err)
+		return "", retry, reqErr
 	}
 	defer resp.Body.Close()
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("nvidia read response: %w", err)
+		readErr, retry := classifyTransportError(ctx, err)
+		return "", retry, fmt.Errorf("nvidia read response: %w", readErr)
 	}
 
-	// Retry on rate limit (429) or service unavailable (503) with exponential backoff, up to 3 retries
-	if (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt < 3 {
-		wait := time.Duration(1<<(attempt+1)) * time.Second
-		slog.Warn("nvidia transient error, retrying",
+	if isRetryableStatus(resp.StatusCode) {
+		bodySnippet := truncate(string(respBody), 1000)
+		slog.Warn("nvidia transient HTTP error",
 			"status", resp.StatusCode,
-			"retry_after_sec", wait.Seconds(),
-			"attempt", attempt+1,
+			"body", bodySnippet,
 		)
-		select {
-		case <-time.After(wait):
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-		return n.doRequest(ctx, payload, attempt+1)
+		return "", true, fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
 	}
 
 	if resp.StatusCode != 200 {
@@ -1286,7 +1404,7 @@ func (n *nvidiaProvider) doRequest(ctx context.Context, payload []byte, attempt 
 			"base_url", n.baseURL,
 			"body", bodySnippet,
 		)
-		return "", fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
+		return "", false, fmt.Errorf("nvidia returned HTTP %d for model %q via %s: %s", resp.StatusCode, n.model, n.baseURL, bodySnippet)
 	}
 
 	var result nvidiaResponse
@@ -1296,32 +1414,32 @@ func (n *nvidiaProvider) doRequest(ctx context.Context, payload []byte, attempt 
 			"error", err,
 			"body", bodySnippet,
 		)
-		return "", fmt.Errorf("nvidia parse response: %w (body: %s)", err, bodySnippet)
+		return "", false, fmt.Errorf("nvidia parse response: %w (body: %s)", err, bodySnippet)
 	}
 
 	if result.Error != nil {
-		return "", fmt.Errorf("nvidia API error: %s - %s", result.Error.Type, result.Error.Message)
+		return "", false, fmt.Errorf("nvidia API error: %s - %s", result.Error.Type, result.Error.Message)
 	}
 
 	if len(result.Choices) == 0 {
 		bodySnippet := truncate(string(respBody), 1000)
 		slog.Error("nvidia returned no choices", "body", bodySnippet)
-		return "", fmt.Errorf("nvidia returned no choices (body: %s)", bodySnippet)
+		return "", false, fmt.Errorf("nvidia returned no choices (body: %s)", bodySnippet)
 	}
 
 	finishReason := result.Choices[0].FinishReason
 	if finishReason == "length" {
-		return "", fmt.Errorf("%w: response truncated (max_tokens=%d, finish_reason=length)", ErrAIInvalidResponse, n.maxTokens)
+		return "", false, fmt.Errorf("%w: response truncated (max_tokens=%d, finish_reason=length)", ErrAIInvalidResponse, n.maxTokens)
 	} else if finishReason != "stop" {
-		return "", fmt.Errorf("nvidia generation stopped early: %s", finishReason)
+		return "", false, fmt.Errorf("nvidia generation stopped early: %s", finishReason)
 	}
 
-	content := strings.TrimSpace(result.Choices[0].Message.Content)
+	content = strings.TrimSpace(result.Choices[0].Message.Content)
 	if content == "" {
-		return "", fmt.Errorf("nvidia returned empty content (finish_reason=%s)", finishReason)
+		return "", false, fmt.Errorf("nvidia returned empty content (finish_reason=%s)", finishReason)
 	}
 
-	return content, nil
+	return content, false, nil
 }
 
 func truncate(s string, maxLen int) string {

@@ -372,10 +372,10 @@ func (h *InsightsHandler) PostMessage(w http.ResponseWriter, r *http.Request) {
 			respondAIError(w, r, err, "ADMIN_INSIGHTS_FAILED", "The AI could not answer that. Please try again.")
 			return
 		}
-		if errors.Is(err, errStreamWrite) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if errors.Is(err, errStreamWrite) || r.Context().Err() != nil {
 			return // client disconnected; headers are already sent
 		}
-		_ = stream.frame(sseErrorFrameFrom("ADMIN_INSIGHTS_FAILED", "The AI could not answer that. Please try again."))
+		_ = stream.frame(aiErrorFrame(err, "ADMIN_INSIGHTS_FAILED", "ADMIN_INSIGHTS_TIMEOUT", "The AI could not answer that. Please try again."))
 		return
 	}
 
